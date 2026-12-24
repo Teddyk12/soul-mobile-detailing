@@ -223,6 +223,67 @@ export const defaultContent: WebsiteContent = {
 };
 
 // ============================================
+// DATE HELPERS (local timezone, never UTC)
+// ============================================
+
+// Returns YYYY-MM-DD for the given date in the user's LOCAL timezone.
+// (toISOString() uses UTC, which is already "tomorrow" in the evening on the US West Coast.)
+export function getLocalDateString(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+// Parses a YYYY-MM-DD string as a LOCAL date (midnight local time)
+export function parseLocalDate(dateStr: string): Date {
+  const [year, month, day] = dateStr.split('-').map(Number);
+  return new Date(year, (month || 1) - 1, day || 1);
+}
+
+// ============================================
+// CLOUD CONNECTION CHECK
+// ============================================
+
+export interface CloudStatus {
+  online: boolean;
+  configured: boolean;
+  error?: string;
+}
+
+function describeSupabaseError(error: unknown): string {
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'object' && error !== null && 'message' in error
+        ? String((error as { message: unknown }).message)
+        : String(error);
+
+  if (/failed to fetch|networkerror|load failed|enotfound|fetch failed/i.test(message)) {
+    return 'Cannot reach the Supabase cloud database. The Supabase project may be paused or deleted - open your Supabase dashboard and restore it.';
+  }
+  return message;
+}
+
+export async function checkSupabaseConnection(): Promise<CloudStatus> {
+  if (!isSupabaseConfigured()) {
+    return {
+      online: false,
+      configured: false,
+      error: 'Supabase is not configured (missing NEXT_PUBLIC_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_ANON_KEY).'
+    };
+  }
+
+  try {
+    const { error } = await supabase.from('availability_slots').select('id').limit(1);
+    if (error) throw error;
+    return { online: true, configured: true };
+  } catch (error) {
+    return { online: false, configured: true, error: describeSupabaseError(error) };
+  }
+}
+
+// ============================================
 // STORAGE FUNCTIONS - HYBRID APPROACH
 // ============================================
 
@@ -711,7 +772,7 @@ export function releaseAvailabilitySlot(bookingId: string): void {
 
 export function getAvailableSlots(): AvailabilitySlot[] {
   const slots = loadAvailability();
-  const today = new Date().toISOString().split('T')[0];
+  const today = getLocalDateString();
   return slots.filter(s => !s.isBooked && s.date >= today);
 }
 
@@ -759,9 +820,12 @@ export async function addAvailabilitySlotToSupabase(date: string, time: string):
     return addAvailabilitySlot(date, time);
   }
 
+  // IMPORTANT: Do NOT silently fall back to localStorage here.
+  // A slot saved only in this browser is invisible to customers on other devices,
+  // so the admin must see an error instead of a false "success".
   try {
     console.log('[SUPABASE] Attempting to insert into availability_slots table...');
-    const { data, error } = await supabase
+    let { data, error } = await supabase
       .from('availability_slots')
       .insert({
         date,
@@ -770,6 +834,20 @@ export async function addAvailabilitySlotToSupabase(date: string, time: string):
       })
       .select()
       .single();
+
+    // Slot already exists for this date/time (unique index) - reuse the existing row
+    if (error && error.code === '23505') {
+      console.log('[SUPABASE] Slot already exists, fetching existing row');
+      const existing = await supabase
+        .from('availability_slots')
+        .select('*')
+        .eq('date', date)
+        .eq('time', time)
+        .limit(1)
+        .single();
+      data = existing.data;
+      error = existing.error;
+    }
 
     if (error) {
       console.error('[SUPABASE] Insert error:', error);
@@ -786,8 +864,8 @@ export async function addAvailabilitySlotToSupabase(date: string, time: string):
       bookingId: data.booking_id
     };
 
-    // Also add to localStorage
-    const slots = loadAvailability();
+    // Also add to localStorage cache (skip if already cached)
+    const slots = loadAvailability().filter(s => s.id !== newSlot.id);
     slots.push(newSlot);
     slots.sort((a, b) => {
       const dateCompare = a.date.localeCompare(b.date);
@@ -799,8 +877,8 @@ export async function addAvailabilitySlotToSupabase(date: string, time: string):
     console.log('[SUPABASE] Successfully added slot:', newSlot);
     return newSlot;
   } catch (error) {
-    console.error('[SUPABASE] Error adding slot to Supabase, falling back to localStorage:', error);
-    return addAvailabilitySlot(date, time);
+    console.error('[SUPABASE] Error adding slot to Supabase:', error);
+    throw new Error(`Slot was NOT saved to the cloud. ${describeSupabaseError(error)}`);
   }
 }
 
@@ -822,7 +900,7 @@ export async function deleteAvailabilitySlotFromSupabase(id: string): Promise<vo
     deleteAvailabilitySlot(id);
   } catch (error) {
     console.error('Error deleting slot from Supabase:', error);
-    deleteAvailabilitySlot(id);
+    throw new Error(`Slot was NOT deleted from the cloud. ${describeSupabaseError(error)}`);
   }
 }
 
@@ -882,7 +960,9 @@ export async function getAvailableSlotsFromSupabase(): Promise<AvailabilitySlot[
   }
 
   try {
-    const today = new Date().toISOString().split('T')[0];
+    // Use LOCAL date - UTC date is already "tomorrow" in the evening (PST),
+    // which used to hide all of today's slots from customers.
+    const today = getLocalDateString();
     const { data, error } = await supabase
       .from('availability_slots')
       .select('*')

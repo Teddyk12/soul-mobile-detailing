@@ -19,7 +19,10 @@ import {
   resetPasswordWithSecurityAnswer,
   type AdminUser, type AuditLog
 } from '@/lib/auth';
-import { getContent, saveContent, type WebsiteContent } from '@/lib/content';
+import {
+  getContent, saveContent, type WebsiteContent,
+  checkSupabaseConnection, getLocalDateString, parseLocalDate, type CloudStatus
+} from '@/lib/content';
 import {
   getBookings, updateBooking, deleteBooking, type Booking,
   getCustomerHistory, addAdminNote, getBookingWithHistory, type BookingNote
@@ -84,6 +87,10 @@ export default function AdminPage() {
   const [newSlotTime, setNewSlotTime] = useState('');
   const [quickAddDates, setQuickAddDates] = useState<string[]>([]);
   const [quickAddTimes, setQuickAddTimes] = useState<string[]>([]);
+
+  // Cloud database connection status
+  const [cloudStatus, setCloudStatus] = useState<CloudStatus | null>(null);
+  const [checkingCloud, setCheckingCloud] = useState(false);
 
   // Users management state
   const [users, setUsers] = useState<AdminUser[]>([]);
@@ -449,8 +456,24 @@ export default function AdminPage() {
     }
   }, [isAuthenticated, currentUser, activeTab]);
 
+  const refreshCloudStatus = async () => {
+    setCheckingCloud(true);
+    try {
+      const status = await checkSupabaseConnection();
+      setCloudStatus(status);
+      if (!status.online) {
+        console.error('[ADMIN] Cloud database offline:', status.error);
+      }
+    } finally {
+      setCheckingCloud(false);
+    }
+  };
+
   const loadAllData = async () => {
     try {
+      // Check cloud database connection first
+      refreshCloudStatus();
+
       // Load content from Supabase
       const { loadContentFromSupabase } = await import('@/lib/content');
       const loadedContent = await loadContentFromSupabase();
@@ -590,6 +613,7 @@ export default function AdminPage() {
     } catch (error) {
       console.error('[ADMIN] Error adding slot:', error);
       alert(`Failed to add time slot: ${error instanceof Error ? error.message : 'Unknown error'}`);
+      refreshCloudStatus();
     }
   };
 
@@ -609,7 +633,8 @@ export default function AdminPage() {
       logAudit(currentUser.id, currentUser.username, 'availability_update', `Deleted time slot ${slotId}`);
     } catch (error) {
       console.error('Error deleting slot:', error);
-      alert('Failed to delete time slot. Please try again.');
+      alert(`Failed to delete time slot: ${error instanceof Error ? error.message : 'Unknown error'}`);
+      refreshCloudStatus();
     }
   };
 
@@ -1134,6 +1159,41 @@ export default function AdminPage() {
           </Card>
         )}
 
+        {/* Cloud Database Status */}
+        {cloudStatus && !cloudStatus.online && (
+          <div className="mb-6 rounded-lg border border-red-700 bg-red-950/60 p-4">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="w-6 h-6 text-red-400 shrink-0 mt-0.5" />
+              <div className="flex-1 space-y-2">
+                <p className="font-semibold text-red-200">
+                  Cloud database is offline. Changes will NOT appear on other devices or for customers.
+                </p>
+                <p className="text-sm text-red-300">{cloudStatus.error}</p>
+                <p className="text-sm text-red-300/80">
+                  Fix: sign in at supabase.com/dashboard, open the Soul Mobile Detailing project, and click
+                  &quot;Restore project&quot;. Wait a few minutes, then press &quot;Check again&quot;.
+                </p>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={refreshCloudStatus}
+                disabled={checkingCloud}
+                className="shrink-0 bg-gray-800 text-white border-gray-600 hover:bg-gray-700 gap-2"
+              >
+                <RefreshCcw className={`w-4 h-4 ${checkingCloud ? 'animate-spin' : ''}`} />
+                Check again
+              </Button>
+            </div>
+          </div>
+        )}
+        {cloudStatus?.online && (
+          <div className="mb-4 flex items-center gap-2 text-sm text-green-400">
+            <span className="w-2 h-2 rounded-full bg-green-500" />
+            Cloud database connected - changes sync to all devices
+          </div>
+        )}
+
         {/* Navigation Tabs */}
         <div className="flex gap-2 mb-6 overflow-x-auto pb-2">
           <Button
@@ -1545,7 +1605,7 @@ export default function AdminPage() {
                       <p className="text-sm text-gray-300">This Week</p>
                       <p className="text-2xl font-bold text-white">
                         {availability.filter(s => {
-                          const slotDate = new Date(s.date);
+                          const slotDate = parseLocalDate(s.date);
                           const today = new Date();
                           const weekFromNow = new Date(today.getTime() + 7 * 24 * 60 * 60 * 1000);
                           return slotDate >= today && slotDate <= weekFromNow && !s.isBooked;
@@ -1576,7 +1636,7 @@ export default function AdminPage() {
                         const times = ['09:00', '11:00', '13:00', '15:00'];
                         for (let i = 0; i < 7; i++) {
                           const date = new Date(today.getTime() + i * 24 * 60 * 60 * 1000);
-                          const dateStr = date.toISOString().split('T')[0];
+                          const dateStr = getLocalDateString(date);
                           for (const time of times) {
                             await addAvailabilitySlotToSupabase(dateStr, time);
                           }
@@ -1586,7 +1646,8 @@ export default function AdminPage() {
                         logAudit(currentUser.id, currentUser.username, 'availability_update', 'Quick added: Next 7 days (4 slots/day)');
                       } catch (error) {
                         console.error('Error adding slots:', error);
-                        alert('Failed to add time slots. Please try again.');
+                        alert(`Failed to add time slots: ${error instanceof Error ? error.message : 'Unknown error'}`);
+                        refreshCloudStatus();
                       }
                     }}
                     className="h-auto py-4 flex-col gap-2 bg-gradient-to-r from-blue-600 to-blue-500 hover:from-blue-700 hover:to-blue-600"
@@ -1606,7 +1667,7 @@ export default function AdminPage() {
                         for (let i = 0; i < 30; i++) {
                           const date = new Date(today.getTime() + i * 24 * 60 * 60 * 1000);
                           if (date.getDay() !== 0) { // Skip Sundays
-                            const dateStr = date.toISOString().split('T')[0];
+                            const dateStr = getLocalDateString(date);
                             for (const time of times) {
                               await addAvailabilitySlotToSupabase(dateStr, time);
                             }
@@ -1617,7 +1678,8 @@ export default function AdminPage() {
                         logAudit(currentUser.id, currentUser.username, 'availability_update', 'Quick added: Next 30 days (6 slots/day, Mon-Sat)');
                       } catch (error) {
                         console.error('Error adding slots:', error);
-                        alert('Failed to add time slots. Please try again.');
+                        alert(`Failed to add time slots: ${error instanceof Error ? error.message : 'Unknown error'}`);
+                        refreshCloudStatus();
                       }
                     }}
                     className="h-auto py-4 flex-col gap-2 bg-gradient-to-r from-green-600 to-green-500 hover:from-green-700 hover:to-green-600"
@@ -1637,7 +1699,7 @@ export default function AdminPage() {
                         for (let i = 0; i < 30; i++) {
                           const date = new Date(today.getTime() + i * 24 * 60 * 60 * 1000);
                           if (date.getDay() === 0 || date.getDay() === 6) { // Saturday or Sunday
-                            const dateStr = date.toISOString().split('T')[0];
+                            const dateStr = getLocalDateString(date);
                             for (const time of times) {
                               await addAvailabilitySlotToSupabase(dateStr, time);
                             }
@@ -1648,7 +1710,8 @@ export default function AdminPage() {
                         logAudit(currentUser.id, currentUser.username, 'availability_update', 'Quick added: Weekends only (4 slots/day)');
                       } catch (error) {
                         console.error('Error adding slots:', error);
-                        alert('Failed to add time slots. Please try again.');
+                        alert(`Failed to add time slots: ${error instanceof Error ? error.message : 'Unknown error'}`);
+                        refreshCloudStatus();
                       }
                     }}
                     className="h-auto py-4 flex-col gap-2 bg-gradient-to-r from-purple-600 to-purple-500 hover:from-purple-700 hover:to-purple-600"
@@ -1671,7 +1734,7 @@ export default function AdminPage() {
                           const { deleteAvailabilitySlotFromSupabase, loadAvailabilityFromSupabase } = await import('@/lib/content');
                           const today = new Date();
                           today.setHours(0, 0, 0, 0);
-                          const pastSlots = availability.filter(s => new Date(s.date) < today && s.isBooked === false);
+                          const pastSlots = availability.filter(s => parseLocalDate(s.date) < today && s.isBooked === false);
                           for (const slot of pastSlots) {
                             await deleteAvailabilitySlotFromSupabase(slot.id);
                           }
@@ -1680,7 +1743,8 @@ export default function AdminPage() {
                           logAudit(currentUser.id, currentUser.username, 'availability_update', `Deleted ${pastSlots.length} past slots`);
                         } catch (error) {
                           console.error('Error deleting past slots:', error);
-                          alert('Failed to delete past slots. Please try again.');
+                          alert(`Failed to delete past slots: ${error instanceof Error ? error.message : 'Unknown error'}`);
+                          refreshCloudStatus();
                         }
                       }}
                       className="bg-gray-800 text-white border-gray-600 hover:bg-gray-700"
@@ -1705,7 +1769,8 @@ export default function AdminPage() {
                           logAudit(currentUser.id, currentUser.username, 'availability_update', 'Deleted all available slots');
                         } catch (error) {
                           console.error('Error deleting all slots:', error);
-                          alert('Failed to delete slots. Please try again.');
+                          alert(`Failed to delete slots: ${error instanceof Error ? error.message : 'Unknown error'}`);
+                          refreshCloudStatus();
                         }
                       }}
                       className="bg-red-900 text-red-200 border-red-700 hover:bg-red-800"
