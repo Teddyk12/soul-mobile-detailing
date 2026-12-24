@@ -5,6 +5,13 @@ import { Resend } from 'resend';
 const resendApiKey = process.env.RESEND_API_KEY || '';
 const resend = resendApiKey ? new Resend(resendApiKey) : null;
 
+// Sender address. Resend's test sender (onboarding@resend.dev) can ONLY deliver to the
+// email address that owns the Resend account. After verifying soulmobiledetailingllc.com
+// in Resend, set RESEND_FROM_EMAIL in Vercel, e.g. "bookings@soulmobiledetailingllc.com".
+const fromAddress = process.env.RESEND_FROM_EMAIL || 'onboarding@resend.dev';
+const fromHeader = `Soul Mobile Detailing <${fromAddress}>`;
+const usingTestSender = fromAddress.endsWith('@resend.dev');
+
 export async function POST(req: NextRequest) {
   // Check if Resend is configured
   if (!resend || !resendApiKey) {
@@ -129,30 +136,74 @@ export async function POST(req: NextRequest) {
 </html>
     `;
 
-    // Send customer confirmation email
-    const customerEmail = await resend.emails.send({
-      from: 'Soul Mobile Detailing LLC <bookings@updates.same-assets.com>',
-      to: booking.email,
-      subject: 'Booking Confirmation - Soul Mobile Detailing LLC',
-      html: customerEmailHtml,
-    });
-
-    // Send business notification email
+    // 1) Business notification FIRST - the owner must always hear about a new booking,
+    //    even if the customer's confirmation can't be delivered.
+    console.log('[EMAIL] Sending business notification to:', businessEmail, 'from:', fromAddress);
     const businessEmailResponse = await resend.emails.send({
-      from: 'Soul Mobile Detailing Bookings <bookings@updates.same-assets.com>',
+      from: fromHeader,
       to: businessEmail,
-      replyTo: booking.email,
+      ...(booking.email ? { replyTo: booking.email } : {}),
       subject: `🚗 New Booking: ${booking.service} - ${booking.date} at ${booking.time}`,
       html: businessEmailHtml,
     });
 
+    if (businessEmailResponse.error) {
+      console.error('[EMAIL] Business email error:', businessEmailResponse.error);
+    } else {
+      console.log('[EMAIL] Business email sent successfully:', businessEmailResponse.data?.id);
+    }
+
+    // 2) Customer confirmation (email is optional on the booking form)
+    let customerEmailId: string | undefined;
+    let customerError: string | undefined;
+
+    if (booking.email) {
+      console.log('[EMAIL] Sending customer confirmation to:', booking.email);
+      const customerEmail = await resend.emails.send({
+        from: fromHeader,
+        to: booking.email,
+        replyTo: businessEmail,
+        subject: 'Booking Confirmation - Soul Mobile Detailing LLC',
+        html: customerEmailHtml,
+      });
+
+      if (customerEmail.error) {
+        console.error('[EMAIL] Customer email error:', customerEmail.error);
+        customerError = customerEmail.error.message;
+        if (usingTestSender) {
+          console.error(
+            '[EMAIL] Using Resend test sender (onboarding@resend.dev), which can only send to the Resend account owner. ' +
+            'Verify soulmobiledetailingllc.com at resend.com/domains and set RESEND_FROM_EMAIL in Vercel.'
+          );
+        }
+      } else {
+        customerEmailId = customerEmail.data?.id;
+        console.log('[EMAIL] Customer email sent successfully:', customerEmailId);
+      }
+    } else {
+      console.log('[EMAIL] No customer email provided - skipping confirmation email');
+    }
+
+    const businessOk = !businessEmailResponse.error;
+    const customerOk = !booking.email || !customerError;
+
+    if (customerOk && (businessOk || customerEmailId)) {
+      return NextResponse.json({
+        success: true,
+        customerEmailSent: Boolean(customerEmailId),
+        customerEmailId,
+        businessEmailId: businessEmailResponse.data?.id
+      });
+    }
+
     return NextResponse.json({
-      success: true,
-      customerEmailId: customerEmail.data?.id,
-      businessEmailId: businessEmailResponse.data?.id
-    });
+      success: false,
+      businessNotified: businessOk,
+      error: 'the confirmation email could not be delivered',
+      details: customerError || businessEmailResponse.error?.message
+    }, { status: 502 });
   } catch (error) {
-    console.error('Email sending error:', error);
+    console.error('[EMAIL] Email sending error:', error);
     return NextResponse.json({
       success: false,
       error: error instanceof Error ? error.message : 'Failed to send emails'

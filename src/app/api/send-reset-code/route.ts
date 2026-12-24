@@ -135,9 +135,11 @@ export async function POST(req: NextRequest) {
 
     // Try to send a simpler email if the full template doesn't work
     try {
-      // First try with default sender (more reliable)
+      // Sender: set RESEND_FROM_EMAIL in Vercel after verifying your domain in Resend.
+      // The default test sender (onboarding@resend.dev) only delivers to the Resend account owner.
+      const fromAddress = process.env.RESEND_FROM_EMAIL || 'onboarding@resend.dev';
       const emailResponse = await resend.emails.send({
-        from: 'onboarding@resend.dev',
+        from: `Soul Mobile Detailing <${fromAddress}>`,
         to: email,
         subject: '🔐 Password Reset Code - Soul Mobile Detailing Admin',
         html: `<h1>Your password reset code: ${resetCode}</h1><p>Use this code to reset your password at soulmobiledetailingllc.com/admin</p>`,

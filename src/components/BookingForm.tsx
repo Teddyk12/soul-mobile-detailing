@@ -124,6 +124,7 @@ export function BookingForm({ children, selectedService }: BookingFormProps) {
 
       // Send confirmation emails
       try {
+        console.log('[BOOKING] Sending confirmation emails...');
         const emailResponse = await fetch('/api/send-booking-emails', {
           method: 'POST',
           headers: {
@@ -142,13 +143,22 @@ export function BookingForm({ children, selectedService }: BookingFormProps) {
           }),
         });
 
-        if (emailResponse.ok) {
-          alert('Booking confirmed! A confirmation email has been sent to you. We will contact you shortly.');
+        const result = await emailResponse.json();
+        console.log('[BOOKING] Email API response:', result);
+
+        if (emailResponse.ok && result.success) {
+          console.log('[BOOKING] Emails sent successfully!');
+          alert(
+            result.customerEmailSent
+              ? 'Booking confirmed! A confirmation email has been sent to you. We will contact you shortly.'
+              : 'Booking confirmed! We will contact you shortly to confirm your appointment.'
+          );
         } else {
-          alert('Booking saved! However, we had trouble sending the confirmation email. We will contact you shortly.');
+          console.error('[BOOKING] Email sending failed:', result.error, result.details);
+          alert(`Booking saved! However, ${result.error || 'we had trouble sending the confirmation email'}. We will contact you shortly.`);
         }
       } catch (emailError) {
-        console.error('Email error:', emailError);
+        console.error('[BOOKING] Email error:', emailError);
         alert('Booking saved! However, we had trouble sending the confirmation email. We will contact you shortly.');
       }
     } catch (error) {
