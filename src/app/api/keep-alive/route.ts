@@ -25,8 +25,18 @@ export async function GET() {
     return NextResponse.json({ ok: true, checkedAt: new Date().toISOString() });
   } catch (error) {
     console.error('[KEEP-ALIVE] Supabase ping failed:', error);
+    const message =
+      error instanceof Error
+        ? error.message
+        : typeof error === 'object' && error !== null && 'message' in error
+          ? String((error as { message: unknown }).message)
+          : String(error);
     return NextResponse.json(
-      { ok: false, error: error instanceof Error ? error.message : String(error) },
+      {
+        ok: false,
+        error: message,
+        hint: 'If this says "fetch failed", the Supabase project is paused or deleted. Restore it at supabase.com/dashboard.'
+      },
       { status: 500 }
     );
   }
